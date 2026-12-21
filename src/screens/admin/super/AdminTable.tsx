@@ -12,7 +12,7 @@ const cell = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 
 export type Column = { key: string; label?: string; render?: (row: any) => React.ReactNode };
 
 // Generic paginated CRUD table over /admin/<resource>.
-export default function AdminTable({ resource, columns, fields, canCreate = true, onDelete, rowActions, renderExpanded, onRowPress, filters }: {
+export default function AdminTable({ resource, columns, fields, canCreate = true, onDelete, rowActions, renderExpanded, onRowPress, filters, renderCreate }: {
   resource: string;
   columns: Column[];
   fields?: string[]; // writable fields; omit for read-only
@@ -22,6 +22,7 @@ export default function AdminTable({ resource, columns, fields, canCreate = true
   renderExpanded?: (row: any) => React.ReactNode;
   onRowPress?: (row: any) => void; // instead of expanding
   filters?: Record<string, unknown>;
+  renderCreate?: (close: () => void, reload: () => void) => React.ReactNode; // own "New" dialog instead of the text form
 }) {
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState<number | undefined>();
@@ -121,7 +122,8 @@ export default function AdminTable({ resource, columns, fields, canCreate = true
         </DataTable>
       </ScrollView>
       )}
-      {editing && fields && (
+      {editing && !editing.id && renderCreate?.(() => setEditing(null), load)}
+      {editing && fields && (editing.id || !renderCreate) && (
         <AdminForm
           title={editing.id ? `Edit ${resource}` : `New ${resource}`}
           fields={fields}

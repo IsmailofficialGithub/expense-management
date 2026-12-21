@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Image, ScrollView, View } from 'react-native';
 import { Avatar, Button, Card, Chip, Divider, HelperText, IconButton, Switch, Text, TextInput } from 'react-native-paper';
 import AdminTable from './AdminTable';
+import SettlementForm, { type SettlementPreset } from './SettlementForm';
 import { adminApi } from './adminApi';
 import { startImpersonation } from '../../../utils/adminPortal';
 import DebtsView, { type GroupDebts } from '../../../components/DebtsView';
@@ -79,6 +80,7 @@ export const Users = () => (
       { key: 'phone_needs_country', label: 'flag', render: (r) => (r.phone_needs_country ? <Chip compact>needs country</Chip> : '') }, { key: 'created_at' }]}
     fields={['full_name', 'phone', 'phone_e164', 'report_daily', 'report_weekly', 'whatsapp_opt_in']}
     onDelete={(r) => adminApi.post(`/admin/users/${r.id}/delete`)}
+    renderExpanded={(r) => <Text selectable style={mono}>User ID: {r.id}</Text>}
     rowActions={(r) => <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}><LoginAs user={r} /><SendReport userId={r.id} /></View>} />
 );
 
@@ -107,7 +109,15 @@ export const Settlements = () => (
     columns={[{ key: 'from_name', label: 'from', render: (r) => `${r.from_name} → ${r.to_name}` },
       { key: 'amount', render: (r) => money(r.amount) }, { key: 'group_name', label: 'group' },
       { key: 'settled_at', label: 'date', render: (r) => day(r.settled_at ?? r.created_at) }, { key: 'notes' }]}
-    fields={['group_id', 'from_user', 'to_user', 'amount', 'notes']} />
+    // The people and group are fixed once recorded: to change them, delete it and record a new one.
+    fields={['amount', 'notes']}
+    renderCreate={(close, reload) => <SettlementForm onDismiss={close} onSaved={reload} />}
+    renderExpanded={(r) => (
+      <View>
+        <Text selectable>Paid by: {r.from_name} · {r.from_email} · <Text style={mono}>{r.from_user}</Text></Text>
+        <Text selectable>Received by: {r.to_name} · {r.to_email} · <Text style={mono}>{r.to_user}</Text></Text>
+      </View>
+    )} />
 );
 
 export const Notifications = () => (
@@ -209,14 +219,16 @@ export function Balances() {
   const [groupId, setGroupId] = useState<string | null>(null);
   const [data, setData] = useState<(GroupDebts & { group: { name: string } }) | null>(null);
   const [error, setError] = useState('');
+  const [settling, setSettling] = useState<SettlementPreset | null>(null);
+  const [version, setVersion] = useState(0); // bumped after a settlement to reload
   useEffect(() => {
     adminApi.get('/admin/debts').then((g) => { setGroups(g); setGroupId((id) => id ?? g[0]?.id ?? null); }).catch((e) => setError(e.message));
-  }, []);
+  }, [version]);
   useEffect(() => {
     if (!groupId) return;
     setData(null);
     adminApi.get('/admin/debts', { group_id: groupId }).then(setData).catch((e) => setError(e.message));
-  }, [groupId]);
+  }, [groupId, version]);
   if (error) return <HelperText type="error">{error}</HelperText>;
   if (!groups) return <Text>Loading…</Text>;
   if (!groups.length) return <Text>No group has any expenses yet.</Text>;
@@ -230,7 +242,10 @@ export function Balances() {
           </Chip>
         ))}
       </ScrollView>
-      {data ? <DebtsView data={data} /> : <Text>Loading…</Text>}
+      {data
+        ? <DebtsView data={data} onSettle={(d) => groupId && setSettling({ groupId, from: d.from, to: d.to, amount: d.amount })} />
+        : <Text>Loading…</Text>}
+      {settling && <SettlementForm preset={settling} onDismiss={() => setSettling(null)} onSaved={() => setVersion((v) => v + 1)} />}
     </ScrollView>
   );
 }

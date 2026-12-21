@@ -63,3 +63,31 @@ test('admin debts: group list and one group', async () => {
   expect(one.group).toEqual({ id: g, name: 'Debt house' });
   expect(one.debts).toMatchObject([{ from: b.id, to: a.id, amount: 100 }]);
 });
+
+test('admin settles a debt on behalf of two members', async () => {
+  const { rows: [row] } = await db.query(`select id, email from users where email = 'admin@test.local'`);
+  const admin = row ? { token: await tokenFor(row, { adm: true }) } : await createUser({ email: 'admin@test.local', adm: true });
+  const a = await createUser({ name: 'A' });
+  const b = await createUser({ name: 'B' });
+  const outsider = await createUser();
+  const g = await createGroup(a, [b]);
+  await expense(a, g, 'Rent', [[a, 100], [b, 100]]);
+  const settle = (from: TestUser, to: TestUser, amount = 100) =>
+    call(admin, 'POST', '/admin/settlements', { group_id: g, from_user: from.id, to_user: to.id, amount });
+
+  expect((await settle(b, b)).statusCode).toBe(400);
+  expect((await settle(outsider, a)).statusCode).toBe(400);
+  expect((await settle(b, a, 0)).statusCode).toBe(400);
+  const made = await settle(b, a);
+  expect(made.statusCode).toBe(201);
+  expect((await call(admin, 'GET', `/admin/debts?group_id=${g}`)).json().debts).toEqual([]);
+
+  const { rows } = (await call(admin, 'GET', `/admin/settlements?group_id=${g}`)).json();
+  expect(rows).toMatchObject([{ from_name: 'B', from_email: b.email, to_name: 'A', to_email: a.email }]);
+
+  const patch = async (payload: unknown) =>
+    (await getApp()).inject({ method: 'PATCH', url: `/admin/settlements/${made.json().id}`, payload: payload as any, headers: auth(admin) });
+  expect((await patch({ to_user: outsider.id })).statusCode).toBe(400);
+  expect((await patch({ amount: 60, notes: 'cash' })).statusCode).toBe(200);
+  expect((await call(admin, 'GET', `/admin/debts?group_id=${g}`)).json().debts).toMatchObject([{ from: b.id, to: a.id, amount: 40 }]);
+});
