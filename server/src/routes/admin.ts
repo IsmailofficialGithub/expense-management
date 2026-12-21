@@ -64,7 +64,7 @@ const resources: Record<string, Resource> = {
   },
   members: {
     table: 'group_memberships',
-    from: `select m.*, coalesce(nullif(p.full_name, ''), p.email) as user_name, p.email as user_email
+    from: `select m.*, coalesce(nullif(p.full_name, ''), p.email) as user_name, p.email as user_email, p.avatar_url as user_avatar
              from group_memberships m left join profiles p on p.id = m.user_id`,
     search: ['user_name', 'user_email'], filters: ['group_id', 'user_id', 'status', 'role'], order: 'joined_at',
     write: z.object({ group_id: uuid, user_id: uuid, role: z.enum(['admin', 'member']), status: z.enum(['active', 'pending', 'left']) }),
@@ -80,13 +80,18 @@ const resources: Record<string, Resource> = {
   },
   expenses: {
     table: 'expenses',
-    from: `select e.*, g.name as group_name, coalesce(nullif(p.full_name, ''), p.email) as payer_name
-             from expenses e left join groups g on g.id = e.group_id left join profiles p on p.id = e.paid_by`,
+    from: `select e.*, g.name as group_name, coalesce(nullif(p.full_name, ''), p.email) as payer_name,
+                  p.email as payer_email, c.name as category_name, e.date::text as day
+             from expenses e left join groups g on g.id = e.group_id left join profiles p on p.id = e.paid_by
+             left join expense_categories c on c.id = e.category_id`,
     search: ['description', 'notes', 'group_name', 'payer_name'], filters: ['group_id', 'paid_by', 'category_id', 'split_type'], touch: true,
     // Writes go through the dedicated routes below (split validation).
   },
   splits: {
-    table: 'expense_splits', search: [], filters: ['expense_id', 'user_id', 'is_settled'],
+    table: 'expense_splits',
+    from: `select s.*, coalesce(nullif(p.full_name, ''), p.email) as user_name, p.email as user_email
+             from expense_splits s left join profiles p on p.id = s.user_id`,
+    search: [], filters: ['expense_id', 'user_id', 'is_settled'],
     write: z.object({ is_settled: bool, settled_at: ts }),
   },
   'food-items': {
@@ -525,9 +530,14 @@ export async function adminRoutes(app: FastifyInstance) {
     await r.check?.(body);
     if ('value' in body) body.value = JSON.stringify(body.value);
     const cols = Object.keys(body);
-    const { rows: [row] } = await db.query(
-      `insert into ${r.table} (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning *`, Object.values(body),
-    ).catch(pgInput);
+    const row = await tx(async (c) => {
+      const { rows: [made] } = await c.query(
+        `insert into ${r.table} (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning *`, Object.values(body),
+      ).catch(pgInput);
+      // As in the app: whoever creates a group is its first member and admin.
+      if (name === 'groups') await c.query(`insert into group_memberships (group_id, user_id, role) values ($1, $2, 'admin')`, [made.id, made.created_by]);
+      return made;
+    });
     // Same live event as a settlement made in the app, so open group screens refresh.
     if (name === 'settlements') {
       await publish(`group:${row.group_id}`, 'settlement', { type: 'INSERT', new: { ...row, amount: Number(row.amount) }, old: null });

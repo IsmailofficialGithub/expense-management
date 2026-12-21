@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Image, ScrollView, View } from 'react-native';
 import { Avatar, Button, Card, Chip, Divider, HelperText, IconButton, Switch, Text, TextInput } from 'react-native-paper';
 import AdminTable from './AdminTable';
+import ExpenseForm from './ExpenseForm';
+import { money } from './pickers';
 import SettlementForm, { type SettlementPreset } from './SettlementForm';
 import { adminApi } from './adminApi';
 import { startImpersonation } from '../../../utils/adminPortal';
@@ -33,7 +35,7 @@ export function Dashboard() {
         <Card key={k} style={{ marginTop: 12 }}><Card.Title title={k.replace(/_/g, ' ')} /><Card.Content>
           {Array.isArray(v)
             ? v.map((r: any, i: number) => <Text key={r.id ?? i}>{r.message ? `${when(r)} · ${r.message}` : JSON.stringify(r)}</Text>)
-            : <Text style={mono}>{json(v)}</Text>}
+            : Object.entries(v as object).filter(([f]) => f !== 'qr').map(([f, x]) => <Text key={f}>{f}: {String(x)}</Text>)}
         </Card.Content></Card>
       ))}
     </ScrollView>
@@ -78,30 +80,63 @@ export const Users = () => (
   <AdminTable resource="users" canCreate={false}
     columns={[{ key: 'email' }, { key: 'full_name' }, { key: 'phone_e164', label: 'phone' },
       { key: 'phone_needs_country', label: 'flag', render: (r) => (r.phone_needs_country ? <Chip compact>needs country</Chip> : '') }, { key: 'created_at' }]}
-    fields={['full_name', 'phone', 'phone_e164', 'report_daily', 'report_weekly', 'whatsapp_opt_in']}
+    fields={[{ key: 'full_name', label: 'Full name' }, { key: 'phone', label: 'Phone' }, { key: 'phone_e164', label: 'WhatsApp number (e.g. +923001234567)' },
+      { key: 'report_daily', label: 'Daily report', type: 'bool' }, { key: 'report_weekly', label: 'Weekly report', type: 'bool' },
+      { key: 'whatsapp_opt_in', label: 'WhatsApp messages', type: 'bool' }]}
     onDelete={(r) => adminApi.post(`/admin/users/${r.id}/delete`)}
     renderExpanded={(r) => <Text selectable style={mono}>User ID: {r.id}</Text>}
     rowActions={(r) => <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}><LoginAs user={r} /><SendReport userId={r.id} /></View>} />
 );
 
-const money = (v: unknown) => `₹${Number(v ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 const day = (v: unknown) => (v ? new Date(String(v)).toLocaleDateString() : '');
 
 export const Groups = () => (
   <AdminTable resource="groups"
     columns={[{ key: 'name' }, { key: 'creator_name', label: 'created by' }, { key: 'member_count', label: 'members' },
       { key: 'created_at', label: 'created', render: (r) => day(r.created_at) }]}
-    fields={['name', 'description', 'created_by']}
-    renderExpanded={(r) => <AdminTable resource="members" filters={{ group_id: r.id }}
-      columns={[{ key: 'user_name', label: 'name' }, { key: 'role' }, { key: 'status' }]} fields={['group_id', 'user_id', 'role', 'status']} />} />
+    fields={[{ key: 'name', label: 'Group name', required: true }, { key: 'description', label: 'Description' },
+      { key: 'created_by', label: 'Created by', type: 'user', nameKey: 'creator_name', required: true }]}
+    renderExpanded={(r) => (
+      <View>
+        <Text selectable style={mono}>Group ID: {r.id}</Text>
+        <AdminTable resource="members" filters={{ group_id: r.id }}
+          columns={[{ key: 'user_name', label: 'name' }, { key: 'user_email', label: 'email' }, { key: 'role' }, { key: 'status' }]}
+          fields={[{ key: 'user_id', label: 'Person', type: 'user', required: true, createOnly: true },
+            { key: 'role', label: 'Role', type: 'choice', default: 'member', options: [{ value: 'member', label: 'Member' }, { value: 'admin', label: 'Group admin' }] },
+            { key: 'status', label: 'Status', type: 'choice', default: 'active',
+              options: [{ value: 'active', label: 'Active' }, { value: 'pending', label: 'Invited' }, { value: 'left', label: 'Left' }] }]} />
+      </View>
+    )} />
 );
+
+// Everything about one expense in plain words: who paid, and each person's share.
+function ExpenseDetails({ e }: { e: any }) {
+  const [splits, setSplits] = useState<any[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    adminApi.get('/admin/splits', { expense_id: e.id, limit: 200 }).then((r) => setSplits(r.rows)).catch((x) => setError(x.message));
+  }, [e]);
+  return (
+    <View style={{ gap: 4 }}>
+      <Text selectable>Paid by: {e.payer_name} · {e.payer_email}</Text>
+      <Text>Category: {e.category_name ?? 'none'} · Split: {e.split_type}</Text>
+      {!!e.notes && <Text selectable>Notes: {e.notes}</Text>}
+      {!!e.receipt_url && <Text selectable>Receipt: {e.receipt_url}</Text>}
+      <Text variant="labelLarge" style={{ marginTop: 4 }}>Shared by</Text>
+      {!splits && !error && <Text>Loading…</Text>}
+      {splits?.map((s) => <Text key={s.id} selectable>{s.user_name} · {s.user_email} · {money(s.amount)}{s.is_settled ? ' · settled' : ''}</Text>)}
+      {!!error && <HelperText type="error">{error}</HelperText>}
+      <Text selectable style={mono}>Expense ID: {e.id}</Text>
+    </View>
+  );
+}
 
 export const Expenses = () => (
   <AdminTable resource="expenses"
     columns={[{ key: 'description' }, { key: 'amount', render: (r) => money(r.amount) }, { key: 'group_name', label: 'group' },
-      { key: 'payer_name', label: 'paid by' }, { key: 'date', render: (r) => day(r.date) }]}
-    fields={['group_id', 'description', 'amount', 'category_id', 'paid_by', 'date', 'split_type', 'splits', 'notes']}
-    renderExpanded={(r) => <Text selectable style={mono}>{json(r)}</Text>} />
+      { key: 'payer_name', label: 'paid by' }, { key: 'category_name', label: 'category' }, { key: 'day', label: 'date' }]}
+    renderForm={(row, close, reload) => <ExpenseForm row={row} onDismiss={close} onSaved={reload} />}
+    renderExpanded={(r) => <ExpenseDetails e={r} />} />
 );
 
 export const Settlements = () => (
@@ -110,8 +145,8 @@ export const Settlements = () => (
       { key: 'amount', render: (r) => money(r.amount) }, { key: 'group_name', label: 'group' },
       { key: 'settled_at', label: 'date', render: (r) => day(r.settled_at ?? r.created_at) }, { key: 'notes' }]}
     // The people and group are fixed once recorded: to change them, delete it and record a new one.
-    fields={['amount', 'notes']}
-    renderCreate={(close, reload) => <SettlementForm onDismiss={close} onSaved={reload} />}
+    fields={[{ key: 'amount', label: 'Amount (₹)', type: 'number', required: true }, { key: 'notes', label: 'Notes' }]}
+    renderForm={(row, close, reload) => (row ? null : <SettlementForm onDismiss={close} onSaved={reload} />)}
     renderExpanded={(r) => (
       <View>
         <Text selectable>Paid by: {r.from_name} · {r.from_email} · <Text style={mono}>{r.from_user}</Text></Text>
@@ -124,7 +159,11 @@ export const Notifications = () => (
   <AdminTable resource="notifications"
     columns={[{ key: 'user_name', label: 'user' }, { key: 'title' }, { key: 'message' },
       { key: 'is_read', label: 'read', render: (r) => (r.is_read ? 'yes' : 'no') }, { key: 'created_at', label: 'when', render: when }]}
-    fields={['user_id', 'type', 'title', 'message', 'is_read']} />
+    canNotify={false}
+    fields={[{ key: 'user_id', label: 'Send to', type: 'user', required: true, createOnly: true },
+      { key: 'title', label: 'Title', required: true }, { key: 'message', label: 'Message', required: true },
+      { key: 'is_read', label: 'Read', type: 'bool', editOnly: true }]}
+    createWith={{ type: 'admin_update' }} />
 );
 
 // One conversation: messages as chat bubbles, newest at the bottom, and a "send as" picker of its participants.

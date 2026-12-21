@@ -1,57 +1,105 @@
 import React, { useState } from 'react';
-import { ScrollView } from 'react-native';
-import { Button, Checkbox, Dialog, HelperText, Portal, TextInput } from 'react-native-paper';
+import { ScrollView, View } from 'react-native';
+import { Button, Checkbox, Dialog, HelperText, Portal, Switch, Text, TextInput } from 'react-native-paper';
+import { ChoiceChips, RecordPicker, type Picked } from './pickers';
 
-// Edits a row as text fields; values are parsed back as JSON when they look like JSON (numbers, booleans, objects).
-const toText = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
-const fromText = (s: string): unknown => {
-  if (s === '') return null;
-  try { return JSON.parse(s); } catch { return s; }
+export type Field = {
+  key: string;
+  label: string;
+  type?: 'text' | 'number' | 'bool' | 'choice' | 'user' | 'group';
+  options?: { value: string; label: string }[]; // choice
+  nameKey?: string; // user / group: the row's column holding the current name
+  default?: unknown; // on create
+  required?: boolean;
+  createOnly?: boolean; // hidden on edit
+  editOnly?: boolean; // hidden on create
 };
 
-export default function AdminForm({ title, fields, initial, onSubmit, onDismiss }: {
+const isPicker = (f: Field) => f.type === 'user' || f.type === 'group';
+const idOf = (f: Field, v: any) => (isPicker(f) ? (v as Picked | null)?.id ?? null : v);
+
+export default function AdminForm({ title, fields: all, initial, canNotify = true, onSubmit, onDismiss }: {
   title: string;
-  fields: string[];
+  fields: Field[];
   initial?: Record<string, any>;
+  canNotify?: boolean;
   onSubmit: (values: Record<string, unknown>, notify: boolean) => Promise<void>;
   onDismiss: () => void;
 }) {
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f, toText(initial?.[f])])));
+  const fields = all.filter((f) => (initial ? !f.createOnly : !f.editOnly));
+  const start = (f: Field) => {
+    const v = initial ? initial[f.key] : f.default;
+    if (isPicker(f)) return v ? { id: v, name: initial?.[f.nameKey ?? ''] ?? 'Unknown' } : null;
+    if (f.type === 'bool') return !!v;
+    return v === null || v === undefined ? '' : String(v);
+  };
+  const [first] = useState<Record<string, any>>(() => Object.fromEntries(fields.map((f) => [f.key, start(f)])));
+  const [values, setValues] = useState(first);
   const [notify, setNotify] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const set = (key: string) => (v: any) => setValues((x) => ({ ...x, [key]: v }));
 
   const submit = async () => {
-    setBusy(true);
     setError('');
+    const missing = fields.filter((f) => f.required && (idOf(f, values[f.key]) === null || String(idOf(f, values[f.key])).trim() === ''));
+    if (missing.length) return setError(`Please fill in: ${missing.map((f) => f.label).join(', ')}`);
+    const bad = fields.find((f) => f.type === 'number' && values[f.key] !== '' && !Number.isFinite(Number(values[f.key])));
+    if (bad) return setError(`${bad.label} must be a number`);
+    const out: Record<string, unknown> = {};
+    for (const f of fields) {
+      const v = idOf(f, values[f.key]);
+      if (initial && v === idOf(f, first[f.key])) continue; // only send changed fields on edit
+      const value = v === '' ? null : f.type === 'number' ? Number(v) : v;
+      if (!initial && value === null) continue;
+      out[f.key] = value;
+    }
+    if (initial && !Object.keys(out).length) return onDismiss();
+    setBusy(true);
     try {
-      // Only send changed fields on edit.
-      const out = Object.fromEntries(fields.filter((f) => !initial || values[f] !== toText(initial[f])).map((f) => [f, fromText(values[f])]));
       await onSubmit(out, notify);
       onDismiss();
     } catch (e: any) {
-      setError(e?.message ?? 'Failed');
+      const bits = Array.isArray(e?.details) ? e.details.map((d: any) => `${fields.find((f) => f.key === d.path?.[0])?.label ?? d.path?.join('.')}: ${d.message}`) : [];
+      setError([e?.message ?? 'Failed', ...bits].join(' · '));
     } finally {
       setBusy(false);
     }
   };
 
+  const input = (f: Field) => {
+    const v = values[f.key];
+    if (f.type === 'user' || f.type === 'group') {
+      return <RecordPicker key={f.key} kind={f.type === 'user' ? 'users' : 'groups'} label={f.label} value={v} onChange={set(f.key)} />;
+    }
+    if (f.type === 'choice') return <ChoiceChips key={f.key} label={f.label} options={f.options ?? []} value={v} onChange={set(f.key)} />;
+    if (f.type === 'bool') {
+      return (
+        <View key={f.key} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
+          <Text variant="bodyLarge" style={{ flex: 1 }}>{f.label}</Text>
+          <Switch value={v} onValueChange={set(f.key)} accessibilityLabel={f.label} />
+        </View>
+      );
+    }
+    return (
+      <TextInput key={f.key} label={f.label} mode="outlined" dense value={v} style={{ marginVertical: 4 }} accessibilityLabel={f.label}
+        keyboardType={f.type === 'number' ? 'decimal-pad' : undefined} multiline={v.length > 60} onChangeText={set(f.key)} />
+    );
+  };
+
   return (
     <Portal>
-      <Dialog visible onDismiss={onDismiss} style={{ maxWidth: 640, alignSelf: 'center', width: '95%' }}>
+      <Dialog visible dismissable={!busy} onDismiss={onDismiss} style={{ maxWidth: 640, alignSelf: 'center', width: '95%' }}>
         <Dialog.Title>{title}</Dialog.Title>
-        <Dialog.ScrollArea style={{ maxHeight: 480 }}>
-          <ScrollView>
-            {fields.map((f) => (
-              <TextInput key={f} label={f} mode="outlined" dense value={values[f]} style={{ marginVertical: 4 }}
-                multiline={values[f].length > 60} onChangeText={(t) => setValues((v) => ({ ...v, [f]: t }))} />
-            ))}
-            <Checkbox.Item label="Notify affected users" status={notify ? 'checked' : 'unchecked'} onPress={() => setNotify(!notify)} />
-            {!!error && <HelperText type="error">{error}</HelperText>}
+        <Dialog.ScrollArea style={{ maxHeight: 520 }}>
+          <ScrollView contentContainerStyle={{ paddingVertical: 8 }}>
+            {fields.map(input)}
+            {canNotify && <Checkbox.Item label="Notify affected users" status={notify ? 'checked' : 'unchecked'} onPress={() => setNotify(!notify)} />}
           </ScrollView>
         </Dialog.ScrollArea>
+        {!!error && <HelperText type="error" style={{ paddingHorizontal: 24 }}>{error}</HelperText>}
         <Dialog.Actions>
-          <Button onPress={onDismiss}>Cancel</Button>
+          <Button onPress={onDismiss} disabled={busy}>Cancel</Button>
           <Button mode="contained" loading={busy} disabled={busy} onPress={submit}>Save</Button>
         </Dialog.Actions>
       </Dialog>

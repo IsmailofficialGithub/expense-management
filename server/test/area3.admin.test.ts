@@ -194,6 +194,20 @@ describe('admin routes', () => {
     expect(snap).toMatchObject({ actor_id: admin.id, is_admin: true, request: expect.objectContaining({ name: 'Renamed' }) });
   });
 
+  test('names for the admin forms: group creator is a member, expense and splits are readable', async () => {
+    const owner = await createUser({ name: 'Owner' });
+    const g = (await call('POST', '/admin/groups', admin, { name: 'Made by admin', created_by: owner.id })).json();
+    const members = (await call('GET', `/admin/members?group_id=${g.id}`, admin)).json().rows;
+    expect(members).toMatchObject([{ user_id: owner.id, role: 'admin', status: 'active', user_email: owner.email }]);
+    const e = await call('POST', '/admin/expenses', admin, {
+      group_id: g.id, description: 'Gas', paid_by: owner.id, split_type: 'equal', amount: 9, date: '2026-03-04', splits: [{ user_id: owner.id, amount: 9 }] });
+    expect(e.statusCode).toBe(201);
+    const list = (await call('GET', `/admin/expenses?group_id=${g.id}`, admin)).json().rows;
+    expect(list).toMatchObject([{ day: '2026-03-04', payer_name: 'Owner', payer_email: owner.email, category_name: null }]);
+    const splits = (await call('GET', `/admin/splits?expense_id=${e.json().id}`, admin)).json().rows;
+    expect(splits).toMatchObject([{ user_name: 'Owner', user_email: owner.email, amount: 9 }]);
+  });
+
   test('members resource respects pending/active via group_members view', async () => {
     const m = await createUser();
     const g = await createGroup(admin);
