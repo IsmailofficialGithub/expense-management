@@ -37,6 +37,7 @@ type Resource = {
   write?: z.ZodObject<any>; // omitted = read-only
   required?: string[]; // fields needed on create (write schema is partial)
   touch?: boolean; // has updated_at
+  check?: (row: any) => Promise<void>; // extra validation of the full row before create / edit
 };
 
 // One entry per admin page; the generic CRUD below serves them all. Column names come from the zod keys only.
@@ -94,12 +95,21 @@ const resources: Record<string, Resource> = {
   },
   settlements: {
     table: 'settlements',
-    from: `select s.*, g.name as group_name, coalesce(nullif(f.full_name, ''), f.email) as from_name, coalesce(nullif(t.full_name, ''), t.email) as to_name
+    from: `select s.*, g.name as group_name, coalesce(nullif(f.full_name, ''), f.email) as from_name, coalesce(nullif(t.full_name, ''), t.email) as to_name,
+                  f.email as from_email, t.email as to_email
              from settlements s left join groups g on g.id = s.group_id
              left join profiles f on f.id = s.from_user left join profiles t on t.id = s.to_user`,
     search: ['notes', 'group_name', 'from_name', 'to_name'], filters: ['group_id', 'from_user', 'to_user', 'is_bulk'],
     write: z.object({ group_id: uuid, from_user: uuid, to_user: uuid, amount: num.positive(), settled_at: ts, notes: opt() }),
     required: ['group_id', 'from_user', 'to_user', 'amount'],
+    // Invited and former members count too: they can still have open debts.
+    check: async (s) => {
+      if (s.from_user === s.to_user) throw new HttpError(400, 'The payer and the receiver must be different people');
+      const { rows: [m] } = await db.query(
+        'select count(distinct user_id)::int as n from group_memberships where group_id = $1 and user_id = any($2::uuid[])',
+        [s.group_id, [s.from_user, s.to_user]]);
+      if (m.n !== 2) throw new HttpError(400, 'Both users must belong to the group');
+    },
   },
   advances: {
     table: 'group_advance_collections', search: ['description'], filters: ['group_id', 'recipient_id', 'status'], touch: true,
@@ -512,11 +522,16 @@ export async function adminRoutes(app: FastifyInstance) {
     const body = r.write.partial().parse(req.body) as Record<string, unknown>;
     const missing = (r.required ?? []).filter((k) => body[k] === undefined);
     if (missing.length) throw new HttpError(400, `Missing: ${missing.join(', ')}`);
+    await r.check?.(body);
     if ('value' in body) body.value = JSON.stringify(body.value);
     const cols = Object.keys(body);
     const { rows: [row] } = await db.query(
       `insert into ${r.table} (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning *`, Object.values(body),
     ).catch(pgInput);
+    // Same live event as a settlement made in the app, so open group screens refresh.
+    if (name === 'settlements') {
+      await publish(`group:${row.group_id}`, 'settlement', { type: 'INSERT', new: { ...row, amount: Number(row.amount) }, old: null });
+    }
     if (notifyOn(req.query)) await notifyAffected(row, name, 'added');
     return reply.code(201).send(row);
   });
@@ -529,6 +544,11 @@ export async function adminRoutes(app: FastifyInstance) {
     if ('value' in body) body.value = JSON.stringify(body.value);
     const cols = Object.keys(body);
     if (!cols.length) throw new HttpError(400, 'Nothing to update');
+    if (r.check && ['group_id', 'from_user', 'to_user'].some((k) => k in body)) {
+      const { rows: [current] } = await db.query(`select * from ${r.table} where ${r.pk ?? 'id'} = $1`, [keyOf(r, p.id)]);
+      if (!current) throw new HttpError(404, 'Not found');
+      await r.check({ ...current, ...body });
+    }
     const sets = cols.map((k, i) => `${k} = $${i + 2}`);
     if (r.touch || r.table === 'system_settings') sets.push('updated_at = now()');
     const { rows: [row] } = await db.query(

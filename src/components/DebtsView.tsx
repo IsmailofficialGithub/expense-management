@@ -2,7 +2,7 @@
 // that opens to show the expenses and repayments behind it. Used by the app and the admin portal.
 import React, { useMemo, useState } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
-import { Card, Divider, Text, useTheme } from 'react-native-paper';
+import { Button, Card, Divider, Text, useTheme } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { format } from 'date-fns';
 import UserAvatar from './UserAvatar';
@@ -17,9 +17,9 @@ const GETS = '#43A047';
 const money = (n: number) => `₹${Math.abs(n).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 const day = (d: string) => { try { return format(new Date(d), 'dd MMM'); } catch { return d; } };
 
-type Props = { data: GroupDebts; meId?: string; onOpenExpense?: (expenseId: string) => void };
+type Props = { data: GroupDebts; meId?: string; onOpenExpense?: (expenseId: string) => void; onSettle?: (debt: Debt) => void };
 
-export default function DebtsView({ data, meId, onOpenExpense }: Props) {
+export default function DebtsView({ data, meId, onOpenExpense, onSettle }: Props) {
   const theme = useTheme();
   const [focus, setFocus] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -91,6 +91,7 @@ export default function DebtsView({ data, meId, onOpenExpense }: Props) {
                 <Text variant="labelLarge" style={{ color: theme.colors.primary }}>{expanded ? 'Hide details' : 'Why?'}</Text>
               </View>
             </TouchableOpacity>
+            {onSettle && <Button mode="contained-tonal" icon="cash-check" style={{ marginHorizontal: 16, marginBottom: 12 }} onPress={() => onSettle(d)}>Settle</Button>}
             {expanded && <Breakdown debt={d} name={name} onOpenExpense={onOpenExpense} />}
           </Card>
         );
