@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, useWindowDimensions, View } from 'react-native';
 import { Button, Card, DataTable, HelperText, IconButton, Searchbar, Text } from 'react-native-paper';
-import AdminForm from './AdminForm';
+import AdminForm, { type Field } from './AdminForm';
 import { adminApi, listOf } from './adminApi';
 
 const PAGE = 25;
@@ -12,17 +12,21 @@ const cell = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 
 export type Column = { key: string; label?: string; render?: (row: any) => React.ReactNode };
 
 // Generic paginated CRUD table over /admin/<resource>.
-export default function AdminTable({ resource, columns, fields, canCreate = true, onDelete, rowActions, renderExpanded, onRowPress, filters, renderCreate }: {
+export default function AdminTable({ resource, columns, fields, canCreate = true, onDelete, rowActions, renderExpanded, onRowPress, filters, createWith, renderForm, noun = resource.replace(/s$/, ''), canNotify }: {
   resource: string;
   columns: Column[];
-  fields?: string[]; // writable fields; omit for read-only
+  fields?: Field[]; // writable fields; omit for read-only (or use renderForm)
   canCreate?: boolean;
   onDelete?: (row: any) => Promise<void>; // override default DELETE
   rowActions?: (row: any, reload: () => void) => React.ReactNode;
   renderExpanded?: (row: any) => React.ReactNode;
   onRowPress?: (row: any) => void; // instead of expanding
   filters?: Record<string, unknown>;
-  renderCreate?: (close: () => void, reload: () => void) => React.ReactNode; // own "New" dialog instead of the text form
+  // Own dialog instead of the generic form; row is undefined on create. Return null to fall back to the generic form.
+  renderForm?: (row: any | undefined, close: () => void, reload: () => void) => React.ReactNode;
+  createWith?: Record<string, unknown>; // fixed values added on create
+  noun?: string; // singular, for titles and messages
+  canNotify?: boolean;
 }) {
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState<number | undefined>();
@@ -47,7 +51,7 @@ export default function AdminTable({ resource, columns, fields, canCreate = true
   useEffect(() => { load(); }, [load]);
 
   const remove = async (row: any) => {
-    if (!window.confirm(`Delete ${resource} ${row.id}? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete this ${noun}? This cannot be undone.`)) return;
     try {
       if (onDelete) await onDelete(row);
       else await adminApi.del(`/admin/${resource}/${row.id}`);
@@ -61,11 +65,13 @@ export default function AdminTable({ resource, columns, fields, canCreate = true
   const numberOfPages = pages ?? (rows.length === PAGE ? page + 2 : page + 1);
   const pageLabel = `Page ${page + 1}${pages ? ` of ${pages}` : ''}${total !== undefined ? ` · ${total} rows` : ''}`;
   const press = (row: any) => (onRowPress ? () => onRowPress(row) : renderExpanded ? () => setExpanded(expanded === row.id ? null : row.id) : undefined);
+  const editable = !!fields || !!renderForm;
+  const custom = editing && renderForm?.(editing.id ? editing : undefined, () => setEditing(null), load);
   const actions = (row: any) => (
     <>
       {rowActions?.(row, load)}
-      {fields && <IconButton icon="pencil" size={18} onPress={() => setEditing(row)} accessibilityLabel="Edit" />}
-      {fields && <IconButton icon="delete" size={18} onPress={() => remove(row)} accessibilityLabel="Delete" />}
+      {editable && <IconButton icon="pencil" size={18} onPress={() => setEditing(row)} accessibilityLabel="Edit" />}
+      {editable && <IconButton icon="delete" size={18} onPress={() => remove(row)} accessibilityLabel="Delete" />}
     </>
   );
 
@@ -74,7 +80,7 @@ export default function AdminTable({ resource, columns, fields, canCreate = true
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 8 }}>
         <Searchbar style={{ flex: 1, minWidth: 180 }} placeholder="Search" value={q} onChangeText={(t) => { setQ(t); setPage(0); }} />
         <IconButton icon="refresh" onPress={load} />
-        {fields && canCreate && <Button mode="contained" icon="plus" onPress={() => setEditing({})}>New</Button>}
+        {editable && canCreate && <Button mode="contained" icon="plus" onPress={() => setEditing({})}>New</Button>}
       </View>
       {!!error && <HelperText type="error">{error}</HelperText>}
       {narrow ? (
@@ -91,7 +97,7 @@ export default function AdminTable({ resource, columns, fields, canCreate = true
                 ))}
                 {expanded === row.id && <ScrollView horizontal style={{ marginTop: 8 }}>{renderExpanded?.(row)}</ScrollView>}
               </Card.Content>
-              {(fields || rowActions) && <Card.Actions>{actions(row)}</Card.Actions>}
+              {(editable || rowActions) && <Card.Actions>{actions(row)}</Card.Actions>}
             </Card>
           ))}
           {!rows.length && <Text style={{ padding: 16 }}>No rows</Text>}
@@ -122,17 +128,18 @@ export default function AdminTable({ resource, columns, fields, canCreate = true
         </DataTable>
       </ScrollView>
       )}
-      {editing && !editing.id && renderCreate?.(() => setEditing(null), load)}
-      {editing && fields && (editing.id || !renderCreate) && (
+      {custom}
+      {editing && !custom && fields && (
         <AdminForm
-          title={editing.id ? `Edit ${resource}` : `New ${resource}`}
+          title={editing.id ? `Edit ${noun}` : `New ${noun}`}
           fields={fields}
+          canNotify={canNotify}
           initial={editing.id ? editing : undefined}
           onDismiss={() => setEditing(null)}
           onSubmit={async (values, notify) => {
             const n = notify ? '?notify=true' : '';
             if (editing.id) await adminApi.patch(`/admin/${resource}/${editing.id}${n}`, values);
-            else await adminApi.post(`/admin/${resource}${n}`, values);
+            else await adminApi.post(`/admin/${resource}${n}`, { ...filters, ...createWith, ...values });
             load();
           }}
         />
